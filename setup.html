@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Staff setup - Nature Immersion</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<style>
+  :root {
+    --teal: #1a5060; --deep: #0b2a33; --deeper: #0f3a47; --gold: #9c812f;
+    --ivory: #f9f4e6; --muted: #d3e4e7; --ink: #0b1114; --pale: #ffe9a8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--deep); color: var(--ivory);
+         font: 22px/1.5 "Atkinson Hyperlegible", "Segoe UI", system-ui, -apple-system, Helvetica, Arial, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 22px 60px; }
+  h1 { font: 600 38px/1.2 Georgia, "Times New Roman", serif; margin: 0 0 6px; }
+  h2 { font: 600 28px/1.25 Georgia, "Times New Roman", serif; margin: 0 0 6px; }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); }
+  .card { background: var(--teal); border: 2px solid var(--gold); border-radius: 20px; padding: 20px 22px; margin: 20px 0; }
+  a.btn, .btn, button { display: inline-block; min-height: 56px; padding: 12px 24px; border-radius: 16px;
+         font-family: inherit; font-weight: 700; font-size: 22px; line-height: 1.2; cursor: pointer; text-decoration: none; text-align: center;
+         border: 3px solid var(--ivory); color: var(--ivory); background: var(--deeper); margin: 8px 10px 4px 0; }
+  .btn.primary, button.primary { background: var(--gold); color: var(--ink); }
+  .btn:hover, button:hover { outline: 4px solid var(--pale); outline-offset: 2px; }
+  .btn:focus-within, button:focus, a:focus { outline: 4px solid var(--pale); outline-offset: 2px; }
+  input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  progress { width: 100%; height: 26px; margin: 10px 0; accent-color: var(--gold); }
+  .ok   { color: #c9f0c5; font-weight: 700; }
+  .warn { color: var(--pale); font-weight: 700; }
+  .status { font-size: 21px; }
+  ul { margin: 8px 0 0 22px; padding: 0; }
+  #msg { min-height: 34px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Staff setup</h1>
+  <p class="muted">For whoever prepares the headset. Visitors never need this page.</p>
+
+  <div class="card" id="health">
+    <h2>This headset</h2>
+    <p class="status" id="h-offline">Checking…</p>
+    <p class="status" id="h-install">Checking…</p>
+    <p class="status" id="h-storage">Checking…</p>
+    <button id="protect" hidden>Protect saved films</button>
+  </div>
+
+  <div id="rows"></div>
+
+  <p id="msg" role="status" aria-live="polite"></p>
+
+  <p><a class="btn primary" href="index.html">Back to the app</a></p>
+
+  <div class="card">
+    <h2>How this works</h2>
+    <ul>
+      <li>Choose each film from this headset's Downloads folder. It is copied into private storage on this headset only.</li>
+      <li>Nothing is uploaded. The films are not part of the website.</li>
+      <li>You can pick the file whatever it is named; it is matched to the row you chose it for.</li>
+    </ul>
+  </div>
+</main>
+
+<script src="experiences.js"></script>
+<script src="store.js"></script>
+<script>
+const EXPS = window.EXPERIENCES || [];
+const msg = (t, cls) => { const m = document.getElementById("msg"); m.textContent = t; m.className = cls || ""; };
+const mb = (n) => (n / 1048576).toFixed(n > 1e9 ? 0 : 1) + " MB";
+
+/* A small preview picture for the carousel, taken from the middle of the 360 view.
+   It also proves the file can be opened by this browser. */
+async function makePreview(file, exp) {
+  const url = URL.createObjectURL(file);
+  try {
+    let src, W, H;
+    if (exp.type === "video") {
+      const v = document.createElement("video");
+      v.muted = true; v.preload = "auto"; v.playsInline = true; v.src = url;
+      await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error("cannot-open")); });
+      v.currentTime = Math.min(3, (v.duration || 6) * 0.1);
+      await new Promise((res, rej) => { v.onseeked = res; v.onerror = () => rej(new Error("cannot-open")); });
+      src = v; W = v.videoWidth; H = v.videoHeight;
+    } else {
+      const img = new Image(); img.src = url; await img.decode();
+      src = img; W = img.naturalWidth; H = img.naturalHeight;
+    }
+    if (exp.stereo === "top-bottom") H = H / 2; else if (exp.stereo === "side-by-side") W = W / 2;
+    const cw = W * 0.3, ch = cw * 9 / 16;
+    const c = document.createElement("canvas"); c.width = 640; c.height = 360;
+    c.getContext("2d").drawImage(src, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, 640, 360);
+    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.85));
+    return { blob: blob, width: W, height: H };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function render() {
+  const rows = document.getElementById("rows");
+  rows.innerHTML = "";
+  const needs = EXPS.filter((e) => e.file);
+  if (!needs.length) {
+    rows.innerHTML = '<div class="card"><p>No experiences in <b>experiences.js</b> use a headset file yet.</p></div>';
+  }
+  for (const exp of needs) {
+    const has = await FilmStore.has(exp.file);
+    const f = has ? await FilmStore.getFile(exp.file) : null;
+    const sec = document.createElement("section");
+    sec.className = "card";
+    sec.innerHTML =
+      '<h2></h2>' +
+      '<p class="status"></p>' +
+      '<label class="btn primary"><span></span><input type="file" accept="video/*,image/*"></label>' +
+      '<button class="remove" hidden>Remove from this headset</button>' +
+      '<progress max="100" value="0" hidden></progress>';
+    sec.querySelector("h2").textContent = exp.title;
+    const st = sec.querySelector(".status");
+    if (has) { st.textContent = "Ready on this headset (" + mb(f.size) + ")"; st.className = "status ok"; }
+    else { st.textContent = "Not added yet"; st.className = "status warn"; }
+    sec.querySelector("label span").textContent = has ? "Replace film file" : "Choose film file";
+    const input = sec.querySelector("input");
+    const bar = sec.querySelector("progress");
+    const rm = sec.querySelector(".remove");
+    rm.hidden = !has;
+
+    input.addEventListener("change", async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      bar.hidden = false; bar.value = 0;
+      msg("Copying “" + file.name + "” to this headset. Please keep this page open…", "warn");
+      try {
+        await FilmStore.save(exp.file, file, (done, total) => { bar.value = Math.round(done / total * 100); });
+        let note = "";
+        try {
+          const p = await makePreview(file, exp);
+          await FilmStore.save("thumb-" + exp.id + ".jpg", p.blob);
+          if (exp.type === "video" && p.width / p.height < 1.9) {
+            note = " Note: this picture is not 2:1 wide, so it may look stretched. Check it in the headset.";
+          }
+        } catch (e) {
+          note = " Warning: this browser could not open the file as " + exp.type +
+                 ". It may need converting to a standard MP4 (H.264) before it will play.";
+        }
+        msg("Saved “" + exp.title + "”." + note, note.indexOf("Warning") >= 0 ? "warn" : "ok");
+      } catch (err) {
+        msg("Could not save the file: " + (err && err.message ? err.message : err) +
+            ". There may not be enough free space on the headset.", "warn");
+      }
+      render();
+    });
+    rm.addEventListener("click", async () => {
+      if (!confirm("Remove “" + exp.title + "” from this headset?")) return;
+      await FilmStore.remove(exp.file);
+      await FilmStore.remove("thumb-" + exp.id + ".jpg");
+      msg("Removed.", "ok"); render();
+    });
+    rows.appendChild(sec);
+  }
+}
+
+async function health() {
+  const off = document.getElementById("h-offline");
+  const ins = document.getElementById("h-install");
+  const sto = document.getElementById("h-storage");
+  try {
+    const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    const keys = "caches" in window ? await caches.keys() : [];
+    if (reg && reg.active && keys.length) { off.textContent = "App is saved on this headset. It will open without internet."; off.className = "status ok"; }
+    else { off.textContent = "App is not saved for offline use yet. Open index.html once while online, then come back."; off.className = "status warn"; }
+  } catch (e) { off.textContent = "Offline check unavailable."; off.className = "status warn"; }
+
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  ins.textContent = standalone ? "Opened as an installed app." : "Opened in the browser (this is fine for setup).";
+  ins.className = "status";
+
+  if (!FilmStore.supported) { sto.textContent = "This browser cannot store films here."; sto.className = "status warn"; return; }
+  const est = await FilmStore.estimate();
+  const pers = await FilmStore.persisted();
+  const free = est && est.quota ? " About " + mb(est.quota - est.usage) + " free." : "";
+  sto.textContent = (pers ? "Saved films are protected from automatic clean-up." : "Saved films are not yet protected from automatic clean-up.") + free;
+  sto.className = "status " + (pers ? "ok" : "warn");
+  const btn = document.getElementById("protect");
+  btn.hidden = pers;
+  btn.onclick = async () => {
+    const ok = await FilmStore.persist();
+    msg(ok ? "Saved films are now protected." : "The browser did not grant protection. Installing the app to the library usually allows it.", ok ? "ok" : "warn");
+    health();
+  };
+}
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+render().then(health);
+</script>
+</body>
+</html>

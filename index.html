@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nature Immersion</title>
+<meta name="theme-color" content="#1a5060">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<script src="lib/aframe.min.js"></script>
+<script src="experiences.js"></script>
+<script src="store.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b2a33; }
+  #staff { position: fixed; left: 14px; bottom: 12px; z-index: 100000; padding: 8px 12px; border-radius: 10px;
+           font: 600 15px/1 "Atkinson Hyperlegible", system-ui, sans-serif; color: #d3e4e7; background: rgba(11,42,51,.85);
+           text-decoration: none; border: 1px solid #9c812f; }
+  #staff:focus, #staff:hover { color: #fff; outline: 2px solid #ffe9a8; }
+</style>
+</head>
+<body>
+
+<a href="setup.html" id="staff">Staff setup</a>
+
+<a-scene id="scene" background="color: #0b2a33" renderer="antialias: true" loading-screen="enabled: false">
+
+  <!-- The 360 photo/video is shown on this big sphere around the viewer -->
+  <a-sky id="sky" radius="50" visible="false"></a-sky>
+
+  <!-- Viewer (camera) -->
+  <a-entity id="rig">
+    <a-entity id="cam" camera="near: 0.05; far: 200" look-controls position="0 1.6 0">
+      <!-- invisible black ball used for smooth fades to black -->
+      <a-sphere id="fade" radius="0.4" segments-width="12" segments-height="8"
+                visible="false"
+                material="color: #000000; side: back; shader: flat; transparent: true; opacity: 0; depthTest: false; depthWrite: false"></a-sphere>
+    </a-entity>
+    <!-- Quest controllers (and hand tracking) -->
+    <a-entity laser-controls="hand: left"  raycaster="objects: .clickable; far: 100"></a-entity>
+    <a-entity laser-controls="hand: right" raycaster="objects: .clickable; far: 100"></a-entity>
+  </a-entity>
+
+  <!-- Mouse on a laptop; pinch / tap inside the headset -->
+  <a-entity cursor="rayOrigin: mouse; fuse: false" raycaster="objects: .clickable; far: 100"></a-entity>
+  <a-entity cursor="rayOrigin: xrselect; fuse: false" raycaster="objects: .clickable; far: 100"></a-entity>
+
+  <!-- All menus are built into this entity by the script below -->
+  <a-entity id="stereo"></a-entity>
+  <a-entity id="ui"></a-entity>
+  <a-entity id="controls"></a-entity>
+</a-scene>
+
+<script>
+/* ==========================================================================
+   Nature Immersion - app logic
+   Sections: 1) look & feel   2) building blocks   3) screens   4) playing   5) start
+   ========================================================================== */
+
+const EXPERIENCES = window.EXPERIENCES || [];
+const CONFIG = window.APP_CONFIG || {};
+
+/* ---------- 1) LOOK & FEEL: change colors, fonts and sizes here ---------- */
+const FONTS = {
+  title: "fonts/Literata-SemiBold.json",   // warm serif, used for titles
+  body:  "fonts/Atkinson-Regular.json",    // Atkinson Hyperlegible: designed for low vision
+  bold:  "fonts/Atkinson-Bold.json"        // same family, used on buttons
+};
+const THEMES = {
+  /* Táhila's colors: teal #1a5060 and gold #9c812f. Text on gold is near-black because
+     white on this gold is too faint (3.8:1); near-black reaches 5:1. Text on teal is ivory (8:1). */
+  normal: {
+    panel: "#1a5060",        // teal: panel behind the words
+    panelEdge: "#9c812f",    // gold: thin edge around every panel
+    text: "#f9f4e6",         // warm ivory
+    muted: "#d3e4e7",
+    button: "#9c812f",       // gold: main buttons
+    buttonLip: "#5e4c14",    // darker gold "lip" under main buttons
+    buttonEdge: "#f9f4e6",   // thin ivory outline so gold buttons stand out from the teal panel
+    buttonText: "#0b1114",
+    buttonHover: "#b89a3e",
+    secondary: "#0f3a47",    // deep teal: quieter buttons
+    secondaryEdge: "#f9f4e6",
+    secondaryText: "#f9f4e6",
+    secondaryHover: "#1a5060",
+    focus: "#ffe9a8",        // pale-gold glow around the button you are pointing at
+    shadow: "#000000"
+  },
+  /* High contrast: pure black, white and bright yellow. Left as it was for maximum legibility. */
+  contrast: {
+    panel: "#000000",
+    panelEdge: "#ffffff",
+    text: "#ffffff",
+    muted: "#ffffff",
+    button: "#ffe14d",
+    buttonLip: "#8f7a00",
+    buttonEdge: null,
+    buttonText: "#000000",
+    buttonHover: "#fff4a8",
+    secondary: "#000000",
+    secondaryEdge: "#ffffff",
+    secondaryText: "#ffffff",
+    secondaryHover: "#2b2b2b",
+    focus: "#4de1ff",
+    shadow: "#000000"
+  }
+};
+const TEXT_SIZES = [
+  { label: "Normal", scale: 1 },
+  { label: "Large", scale: 1.2 },
+  { label: "Extra large", scale: 1.4 }
+];
+const PANEL_W = 4.3, PANEL_H = 3.2;     // size of the menu panel (meters)
+const MENU_DISTANCE = 2.2;               // how far in front of you menus appear
+
+const settings = { sizeIndex: 0, highContrast: false, readAloud: false };
+const theme = () => settings.highContrast ? THEMES.contrast : THEMES.normal;
+const scale = () => TEXT_SIZES[settings.sizeIndex].scale;
+
+/* ---------- 2) BUILDING BLOCKS ---------- */
+const sceneEl = document.getElementById("scene");
+const uiEl = document.getElementById("ui");
+const controlsEl = document.getElementById("controls");
+const skyEl = document.getElementById("sky");
+const camEl = document.getElementById("cam");
+const fadeEl = document.getElementById("fade");
+const stereoEl = document.getElementById("stereo");
+
+// create an A-Frame element and attach it
+function mk(tag, attrs, parent) {
+  const el = document.createElement(tag);
+  for (const key in attrs) el.setAttribute(key, attrs[key]);
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+// ignore accidental double-presses (controllers can fire two events at once)
+let lastPress = 0;
+function pressAllowed() {
+  const now = performance.now();
+  if (now - lastPress < 450) return false;
+  lastPress = now;
+  return true;
+}
+
+/* Rounded shapes. Everything on screen (panels, buttons, photo frames) is a stack of
+   these, layered a few millimeters apart to give soft shadows and a little depth. */
+function roundedShape(w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  const x = -w / 2, y = -h / 2, s = new THREE.Shape();
+  s.moveTo(x + r, y);
+  s.lineTo(x + w - r, y);
+  s.absarc(x + w - r, y + r, r, -Math.PI / 2, 0, false);
+  s.lineTo(x + w, y + h - r);
+  s.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2, false);
+  s.lineTo(x + r, y + h);
+  s.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI, false);
+  s.lineTo(x, y + r);
+  s.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5, false);
+  return s;
+}
+
+function addShape(entity, name, w, h, r, color, opacity, x, y, z, fitUV) {
+  const geo = new THREE.ShapeGeometry(roundedShape(w, h, r), 10);
+  if (fitUV) {                                   // so a picture fits the shape exactly
+    const uv = geo.attributes.uv, pos = geo.attributes.position;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, pos.getX(i) / w + 0.5, pos.getY(i) / h + 0.5);
+  }
+  const mat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(color), transparent: opacity < 1, opacity: opacity, toneMapped: false
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x || 0, y || 0, z || 0);
+  mesh.userData.mine = true;
+  entity.setObject3D(name, mesh);
+  return mesh;
+}
+
+// free the memory used by shapes when a screen is removed
+function disposeShapes(root) {
+  root.object3D.traverse(o => {
+    if (o.userData && o.userData.mine) {
+      o.geometry.dispose();
+      if (o.material.map) o.material.map.dispose();
+      o.material.dispose();
+    }
+  });
+}
+
+function addText(parent, value, o) {
+  o = o || {};
+  return mk("a-entity", {
+    position: (o.x || 0) + " " + (o.y || 0) + " 0.03",
+    text: {
+      value: value,
+      font: FONTS[o.font || "body"],
+      align: o.align || "center",
+      anchor: "center",
+      baseline: o.baseline || "center",
+      color: o.color || theme().text,
+      width: o.width || 3.3,
+      wrapCount: Math.round((o.wrap || 34) / (o.noScale ? 1 : (o.maxScale ? Math.min(scale(), o.maxScale) : scale())))
+    }
+  }, parent);
+}
+
+function addButton(parent, label, o) {
+  const t = theme();
+  const w = o.w || 1.6, h = o.h || 0.5;
+  const r = Math.min(h * 0.3, 0.16);
+  const primary = !o.secondary;
+  const btn = mk("a-entity", {
+    class: "clickable", position: (o.x || 0) + " " + (o.y || 0) + " 0.03"
+  }, parent);
+  addShape(btn, "shadow", w + 0.05, h + 0.05, r + 0.03, t.shadow, 0.32, 0, -0.03, -0.012);
+  const ring = addShape(btn, "ring", w + 0.11, h + 0.11, r + 0.055, t.focus, 1, 0, 0, -0.006);
+  ring.visible = false;
+  if (primary) {
+    if (t.buttonEdge) addShape(btn, "edge", w + 0.035, h + 0.035, r + 0.018, t.buttonEdge, 1, 0, 0, 0.001);
+    addShape(btn, "lip", w, h, r, t.buttonLip, 1, 0, -0.02, 0.002);
+  }
+  else addShape(btn, "edge", w + 0.035, h + 0.035, r + 0.018, t.secondaryEdge, 1, 0, 0, 0.002);
+  const base = primary ? t.button : t.secondary;
+  const over = primary ? t.buttonHover : t.secondaryHover;
+  const fill = addShape(btn, "fill", w, h, r, base, 1, 0, 0, 0.008);
+  // text on buttons grows with the text-size setting, but never more than 1.25x so it still fits
+  addText(btn, label, {
+    font: "bold", width: w * 0.9, wrap: o.wrap || 18, maxScale: 1.25,
+    color: primary ? t.buttonText : t.secondaryText
+  }).object3D.position.set(0, 0, 0.02);
+  btn.addEventListener("mouseenter", () => {
+    fill.material.color.set(over); ring.visible = true; btn.object3D.scale.set(1.04, 1.04, 1);
+  });
+  btn.addEventListener("mouseleave", () => {
+    fill.material.color.set(base); ring.visible = false; btn.object3D.scale.set(1, 1, 1);
+  });
+  btn.addEventListener("click", () => { if (pressAllowed()) o.onClick(); });
+  return btn;
+}
+
+// a rounded panel with soft shadow; returns it so screens can add things to it
+function addPanel(opts) {
+  opts = opts || {};
+  const t = theme();
+  const W = opts.w || PANEL_W, H = opts.h || PANEL_H, r = 0.22;
+  const panel = mk("a-entity", {}, opts.parent || uiEl);
+  addShape(panel, "shadow2", W + 0.28, H + 0.28, r + 0.12, t.shadow, 0.16, 0, -0.07, -0.03);
+  addShape(panel, "shadow1", W + 0.1, H + 0.1, r + 0.05, t.shadow, 0.3, 0, -0.04, -0.015);
+  addShape(panel, "edge", W + 0.04, H + 0.04, r + 0.02, t.panelEdge, 1, 0, 0, -0.004);
+  addShape(panel, "fill", W, H, r, t.panel, 1, 0, 0, 0);
+  if (CONFIG.copyright && !opts.noFooter) {
+    addText(panel, CONFIG.copyright, { y: -H / 2 + 0.1, wrap: 80, width: 3.7, color: t.muted, noScale: true });
+  }
+  if (opts.tapAnywhere) {
+    panel.classList.add("clickable");
+    panel.addEventListener("click", () => { if (pressAllowed()) opts.tapAnywhere(); });
+  }
+  return panel;
+}
+
+// put an entity in front of where the person is currently looking (level, not tilted)
+function placeInFront(el, distance, dropY) {
+  const cam = camEl.object3D;
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const dir = new THREE.Vector3(0, 0, -1);   // the camera looks down its own -Z axis
+  cam.getWorldPosition(pos);
+  cam.getWorldQuaternion(quat);
+  dir.applyQuaternion(quat);
+  dir.y = 0;
+  if (dir.lengthSq() < 0.0001) dir.set(0, 0, -1);
+  dir.normalize();
+  el.object3D.position.set(pos.x + dir.x * distance, pos.y + (dropY || 0), pos.z + dir.z * distance);
+  el.object3D.rotation.set(0, Math.atan2(-dir.x, -dir.z), 0);
+}
+
+function speak(text) {
+  try {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    if (!settings.readAloud || !text) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.85;
+    window.speechSynthesis.speak(u);
+  } catch (e) { /* narration is optional */ }
+}
+
+function fadeTo(opacity, ms) {
+  fadeEl.setAttribute("visible", true);
+  fadeEl.setAttribute("animation__fade", {
+    property: "material.opacity", to: opacity, dur: ms, easing: "easeInOutQuad"
+  });
+  return new Promise(res => setTimeout(() => {
+    if (opacity === 0) fadeEl.setAttribute("visible", false);
+    res();
+  }, ms + 60));
+}
+
+/* ---------- 3) SCREENS ---------- */
+let current = { screen: "welcome", index: 0, exp: null };
+
+/* Which experiences are ready on this headset right now.
+   An experience is ready if its film was copied in (file: "...") or it has a direct address (src: "..."). */
+let LIST = [];
+async function refreshList() {
+  const out = [];
+  for (const e of EXPERIENCES) {
+    const stored = e.file ? await FilmStore.has(e.file) : false;
+    if (!stored && !e.src) continue;
+    let thumb = e.thumbnail || null;
+    if (!thumb && e.file && await FilmStore.has("thumb-" + e.id + ".jpg")) thumb = await FilmStore.getUrl("thumb-" + e.id + ".jpg");
+    out.push(Object.assign({}, e, { _stored: stored, _thumb: thumb }));
+  }
+  LIST.forEach(e => { if (e._thumb && !e.thumbnail) FilmStore.revokeUrl(e._thumb); });
+  LIST = out;
+  if (current.index >= LIST.length) current.index = 0;
+}
+
+function clearUI() {
+  disposeShapes(uiEl);
+  while (uiEl.firstChild) uiEl.removeChild(uiEl.firstChild);
+}
+
+function show(screen, extra) {
+  Object.assign(current, extra || {}, { screen: screen });
+  clearUI();
+  hideControls();
+  const build = SCREENS[screen];
+  build();
+  placeInFront(uiEl, MENU_DISTANCE, 0);
+}
+
+const SCREENS = {
+
+  /* Welcome + comfort settings */
+  welcome() {
+    const p = addPanel();
+    addText(p, CONFIG.appTitle || "Welcome", { y: 1.05, wrap: 24, width: 3.8, font: "title" });
+    addText(p, CONFIG.welcomeLine || "", { y: 0.2, wrap: 40, width: 3.3, color: theme().muted });
+    const row = -0.4;
+    addButton(p, "Text size: " + TEXT_SIZES[settings.sizeIndex].label, {
+      x: -1.32, y: row, w: 1.24, h: 0.62, secondary: true, wrap: 12,
+      onClick: () => { settings.sizeIndex = (settings.sizeIndex + 1) % TEXT_SIZES.length; show("welcome"); }
+    });
+    addButton(p, "High contrast: " + (settings.highContrast ? "On" : "Off"), {
+      x: 0, y: row, w: 1.24, h: 0.62, secondary: true, wrap: 12,
+      onClick: () => { settings.highContrast = !settings.highContrast; show("welcome"); }
+    });
+    addButton(p, "Read aloud: " + (settings.readAloud ? "On" : "Off"), {
+      x: 1.32, y: row, w: 1.24, h: 0.62, secondary: true, wrap: 12,
+      onClick: () => { settings.readAloud = !settings.readAloud; show("welcome"); }
+    });
+    addButton(p, "Start", { y: -1.1, w: 2.2, h: 0.62, wrap: 12, onClick: async () => { await refreshList(); show("select"); } });
+    speak((CONFIG.appTitle || "") + ". " + (CONFIG.welcomeLine || "") + " Select Start when you are ready.");
+  },
+
+  /* Carousel: one experience at a time, big Previous / Next */
+  select() {
+    const t = theme();
+    const p = addPanel();
+    const n = LIST.length;
+    if (!n) {
+      addText(p, "There are no experiences ready yet.", { y: 0.5, wrap: 28, width: 3.4, font: "title" });
+      addText(p, "Please ask a staff member for help.", { y: -0.2, wrap: 40, width: 3.3, color: t.muted });
+      addButton(p, "Back to start", { y: -1.0, w: 2.2, h: 0.55, secondary: true, wrap: 14, onClick: () => show("welcome") });
+      return;
+    }
+    const exp = LIST[current.index];
+    addText(p, "Please select your experience", { y: 1.27, wrap: 38, width: 3.4, color: t.muted });
+
+    // the picture, framed like a photograph (tap it to choose)
+    const thumb = mk("a-entity", { class: "clickable", position: "0 0.5 0.03" }, p);
+    addShape(thumb, "shadow", 1.78, 1.08, 0.12, t.shadow, 0.32, 0, -0.035, -0.012);
+    addShape(thumb, "frame", 1.7, 1.0, 0.1, t.text, 1, 0, 0, 0);
+    const photo = addShape(thumb, "photo", 1.6, 0.9, 0.07, t.secondary, 1, 0, 0, 0.006, true);
+    if (exp._thumb) {
+      new THREE.TextureLoader().load(exp._thumb, tex => {
+        if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+        photo.material.map = tex; photo.material.color.set("#ffffff"); photo.material.needsUpdate = true;
+      });
+    }
+    thumb.addEventListener("click", () => { if (pressAllowed()) show("info", { exp: exp }); });
+
+    if (n > 1) {   // arrows and "1 of 3" only matter when there is more than one experience
+      addButton(p, "Previous", {
+        x: -1.55, y: 0.5, w: 0.95, h: 0.95, secondary: true, wrap: 9,
+        onClick: () => { current.index = (current.index - 1 + n) % n; show("select"); }
+      });
+      addButton(p, "Next", {
+        x: 1.55, y: 0.5, w: 0.95, h: 0.95, secondary: true, wrap: 9,
+        onClick: () => { current.index = (current.index + 1) % n; show("select"); }
+      });
+      addText(p, (current.index + 1) + " of " + n, { y: -0.76, wrap: 50, color: t.muted, noScale: true });
+    }
+    addText(p, exp.title, { y: n > 1 ? -0.33 : -0.36, wrap: 24, width: 3.5, font: "title" });
+    addButton(p, "Choose this experience", { y: -1.07, w: 3.0, h: 0.52, wrap: 24,
+      onClick: () => show("info", { exp: exp }) });
+    speak("Please select your experience. " + exp.title + (n > 1 ? ". " + (current.index + 1) + " of " + n : ""));
+  },
+
+  /* Title + description, tap anywhere to continue */
+  info() {
+    const exp = current.exp;
+    const p = addPanel({ tapAnywhere: () => show("safety") });
+    addText(p, exp.title, { y: 0.98, wrap: 20, width: 3.6, font: "title" });
+    addText(p, exp.description || "", { y: 0.3, wrap: 38, width: 3.3 });
+    if (CONFIG.pauseHint) addText(p, CONFIG.pauseHint, { y: -0.38, wrap: 44, width: 3.4, color: theme().muted });
+    addText(p, "Tap anywhere to continue", { y: -0.8, wrap: 34, font: "bold" });
+    addButton(p, "Back to menu", { x: -1.4, y: -1.24, w: 1.2, h: 0.38, secondary: true, wrap: 14,
+      onClick: () => show("select") });
+    speak(exp.title + ". " + (exp.description || "") + " " + (CONFIG.pauseHint || "") + " Tap anywhere to continue.");
+  },
+
+  /* Safety check */
+  safety() {
+    const exp = current.exp;
+    const p = addPanel();
+    addText(p, CONFIG.safetyIntro || "", { y: 1.12, wrap: 42, width: 3.6 });
+    let list = (CONFIG.safetyConditions || []).map(c => "\u2022 " + c).join("\n");
+    if (exp.safetyNote) list += "\n\n" + exp.safetyNote;
+    addText(p, list, { y: 0.28, wrap: 34, width: 3.2, align: "left" });
+    addText(p, CONFIG.safetyQuestion || "", { y: -0.52, wrap: 36, font: "bold" });
+    addButton(p, "No, continue", { x: -1.05, y: -1.1, w: 1.9, h: 0.55, wrap: 14, onClick: () => startExperience(current.exp) });
+    addButton(p, "Yes, go back", { x: 1.05, y: -1.1, w: 1.9, h: 0.55, secondary: true, wrap: 14, onClick: () => show("select") });
+    speak((CONFIG.safetyIntro || "") + " " + (CONFIG.safetyConditions || []).join(". ") + ". " + (CONFIG.safetyQuestion || ""));
+  },
+
+  /* Exit screen */
+  exit() {
+    const p = addPanel();
+    addText(p, "Your experience has ended!", { y: 1.12, wrap: 28, width: 3.8, font: "title" });
+    addButton(p, "Exit the app", { y: 0.3, w: 3.4, h: 0.56, wrap: 28, onClick: exitApp });
+    addButton(p, "Return to experience selection", { y: -0.42, w: 3.4, h: 0.56, secondary: true, wrap: 30,
+      onClick: () => show("select") });
+    addButton(p, "Experience this again", { y: -1.14, w: 3.4, h: 0.56, secondary: true, wrap: 28,
+      onClick: () => startExperience(current.exp) });
+    speak("Your experience has ended. You can exit the app, return to the experience selection, or experience this again.");
+  },
+
+  /* Shown if a film cannot be opened */
+  problem() {
+    const p = addPanel();
+    addText(p, "Sorry, this experience could not start.", { y: 0.7, wrap: 26, width: 3.6, font: "title" });
+    addText(p, "Please ask a staff member for help.", { y: -0.15, wrap: 40, width: 3.3, color: theme().muted });
+    addButton(p, "Return to experience selection", { y: -1.0, w: 3.4, h: 0.56, wrap: 30, onClick: () => show("select") });
+    speak("Sorry, this experience could not start. Please ask a staff member for help.");
+  },
+
+  goodbye() {
+    const p = addPanel();
+    addText(p, CONFIG.goodbye || "Thank you for visiting.", { y: 0.25, wrap: 28, width: 3.6, font: "title" });
+    addButton(p, "Back to start", { y: -0.85, w: 1.9, h: 0.55, secondary: true, wrap: 14, onClick: () => show("welcome") });
+    speak(CONFIG.goodbye || "");
+  }
+};
+
+function exitApp() {
+  show("goodbye");
+  setTimeout(() => { try { sceneEl.exitVR(); } catch (e) {} }, 4000);
+}
+
+/* ---------- 4) PLAYING AN EXPERIENCE ---------- */
+let play = { active: false, paused: false, elapsed: 0, timer: null, video: null, audio: null, hideTimer: null, srcUrl: null };
+
+/* ----- Stereoscopic (3D) support -----
+   A stereo file holds two pictures in one: left eye + right eye.
+   "top-bottom": left eye on top, right eye on the bottom.
+   "side-by-side": left eye on the left, right eye on the right.
+   Each eye gets its own sphere; three.js layers send sphere 1 to the left eye only
+   and sphere 2 to the right eye only. */
+let stereoParts = null;
+
+function eyeGeometry(layout, eye) {
+  const g = new THREE.SphereGeometry(50, 64, 32);
+  g.scale(-1, 1, 1);                       // so we see the inside of the sphere
+  const uv = g.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+    let u = uv.getX(i), v = uv.getY(i);
+    if (layout === "side-by-side") u = u * 0.5 + (eye === 0 ? 0 : 0.5);
+    else v = v * 0.5 + (eye === 0 ? 0.5 : 0);
+    uv.setXY(i, u, v);
+  }
+  uv.needsUpdate = true;
+  return g;
+}
+
+function setupStereo(exp, texture) {
+  if (THREE.SRGBColorSpace) texture.colorSpace = THREE.SRGBColorSpace;
+  const layout = exp.stereo === "side-by-side" ? "side-by-side" : "top-bottom";
+  const swap = !!exp.swapEyes;
+  const makeEye = (eye, layer) => {
+    const mesh = new THREE.Mesh(
+      eyeGeometry(layout, swap ? 1 - eye : eye),
+      new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
+    );
+    if (layer !== null) mesh.layers.set(layer);
+    return mesh;
+  };
+  const left = makeEye(0, 1), right = makeEye(1, 2);
+  const preview = makeEye(0, null);        // flat laptop preview (left-eye picture only)
+  preview.visible = !(sceneEl.renderer && sceneEl.renderer.xr && sceneEl.renderer.xr.isPresenting);
+  stereoEl.object3D.add(left, right, preview);
+  stereoParts = { meshes: [left, right, preview], preview: preview, texture: texture };
+}
+
+function clearStereo() {
+  if (!stereoParts) return;
+  stereoParts.meshes.forEach(m => {
+    stereoEl.object3D.remove(m);
+    m.geometry.dispose();
+    m.material.dispose();
+  });
+  stereoParts.texture.dispose();
+  stereoParts = null;
+}
+// the laptop preview mesh must be hidden inside the headset (each eye has its own sphere)
+sceneEl.addEventListener("enter-vr", () => { if (stereoParts) stereoParts.preview.visible = false; });
+sceneEl.addEventListener("exit-vr",  () => { if (stereoParts) stereoParts.preview.visible = true; });
+
+async function startExperience(exp) {
+  current.exp = exp;
+  speak("");
+  await fadeTo(1, 700);
+  clearUI();
+  hideControls();
+
+  // films copied onto this headset are opened through a temporary private address
+  let srcUrl = exp.src;
+  if (exp._stored) srcUrl = await FilmStore.getUrl(exp.file);
+  play.srcUrl = srcUrl;
+  if (!srcUrl) { await failExperience(); return; }
+
+  play.active = true; play.paused = false; play.elapsed = 0;
+  skyEl.classList.add("clickable");
+  const isStereo = exp.stereo === "top-bottom" || exp.stereo === "side-by-side";
+
+  // regular (mono) 360 = visible sky sphere; stereo = invisible sphere that still catches taps
+  const monoLook = { shader: "flat", side: "back", color: "#ffffff", opacity: 1, transparent: false, depthWrite: true };
+  const tapOnlyLook = { shader: "flat", side: "back", color: "#000000", opacity: 0, transparent: true, depthWrite: false };
+
+  if (exp.type === "video") {
+    const v = document.createElement("video");
+    v.id = "expVideo";
+    v.setAttribute("crossorigin", "anonymous");
+    v.setAttribute("playsinline", "");
+    v.setAttribute("webkit-playsinline", "");
+    v.preload = "auto";
+    v.src = srcUrl;
+    v.style.display = "none";
+    document.body.appendChild(v);
+    play.video = v;
+    v.addEventListener("ended", finishExperience);
+    v.addEventListener("error", () => { if (play.active) failExperience(); });
+    if (isStereo) {
+      skyEl.setAttribute("material", tapOnlyLook);
+      setupStereo(exp, new THREE.VideoTexture(v));
+    } else {
+      skyEl.setAttribute("material", Object.assign({}, monoLook, { src: "#expVideo" }));
+    }
+    try { await v.play(); }
+    catch (e) {
+      console.warn("Video could not start:", e);
+      if (v.error) { await failExperience(); return; }
+      // the browser wanted a tap first: wait paused and offer the Resume button
+      play.paused = true;
+      skyEl.setAttribute("visible", true);
+      await fadeTo(0, 600);
+      showControls();
+      return;
+    }
+  } else {
+    if (isStereo) {
+      skyEl.setAttribute("material", tapOnlyLook);
+      try {
+        const tex = await new Promise((res, rej) => new THREE.TextureLoader().load(srcUrl, res, undefined, rej));
+        setupStereo(exp, tex);
+      } catch (e) { console.warn("Stereo picture could not load:", e); }
+    } else {
+      skyEl.setAttribute("material", Object.assign({}, monoLook, { src: srcUrl }));
+    }
+    if (exp.audio) {
+      play.audio = new Audio(exp.audio);
+      play.audio.loop = true;
+      play.audio.play().catch(() => {});
+    }
+    const total = exp.duration || 90;
+    play.timer = setInterval(() => {
+      if (!play.paused) {
+        play.elapsed += 0.5;
+        if (play.elapsed >= total) finishExperience();
+      }
+    }, 500);
+  }
+  skyEl.setAttribute("visible", true);
+  await fadeTo(0, 900);
+}
+
+function stopMedia() {
+  if (play.timer) { clearInterval(play.timer); play.timer = null; }
+  if (play.video) { play.video.pause(); play.video.remove(); play.video = null; }
+  if (play.audio) { play.audio.pause(); play.audio = null; }
+  clearStereo();
+  if (play.srcUrl) { FilmStore.revokeUrl(play.srcUrl); play.srcUrl = null; }
+}
+
+async function failExperience() {
+  play.active = false;
+  hideControls();
+  stopMedia();
+  skyEl.classList.remove("clickable");
+  skyEl.setAttribute("visible", false);
+  show("problem");
+  await fadeTo(0, 600);
+}
+
+async function finishExperience() {
+  if (!play.active) return;
+  play.active = false;
+  hideControls();
+  await fadeTo(1, 800);
+  stopMedia();
+  skyEl.classList.remove("clickable");
+  skyEl.setAttribute("visible", false);
+  show("exit");
+  await fadeTo(0, 800);
+}
+
+/* Tap the scene to show Pause / Finish; tap again to hide */
+function hideControls() {
+  disposeShapes(controlsEl);
+  while (controlsEl.firstChild) controlsEl.removeChild(controlsEl.firstChild);
+  if (play.hideTimer) { clearTimeout(play.hideTimer); play.hideTimer = null; }
+}
+
+function showControls() {
+  hideControls();
+  const p = addPanel({ parent: controlsEl, w: 3.3, h: 1.0, noFooter: true });
+  addButton(p, play.paused ? "Resume" : "Pause", { x: -0.82, y: 0, w: 1.45, h: 0.62, wrap: 10, onClick: () => {
+    play.paused = !play.paused;
+    if (play.video) { play.paused ? play.video.pause() : play.video.play(); }
+    if (play.audio) { play.paused ? play.audio.pause() : play.audio.play(); }
+    showControls();
+  }});
+  addButton(p, "Finish", { x: 0.82, y: 0, w: 1.45, h: 0.62, secondary: true, wrap: 10, onClick: finishExperience });
+  placeInFront(controlsEl, 1.6, -0.35);
+  play.hideTimer = setTimeout(hideControls, (CONFIG.controlsAutoHideSeconds || 8) * 1000);
+}
+
+skyEl.addEventListener("click", () => {
+  if (!play.active || !pressAllowed()) return;
+  controlsEl.firstChild ? hideControls() : showControls();
+});
+
+/* ---------- 5) START ---------- */
+async function startApp() {
+  const fadeMesh = fadeEl.getObject3D("mesh");
+  if (fadeMesh) fadeMesh.renderOrder = 999;   // always drawn last, on top
+  try { await refreshList(); } catch (e) { console.warn("Could not read saved films:", e); }
+  show("welcome");
+  // keep the menu in front of you when you put the headset on
+  sceneEl.addEventListener("enter-vr", () => setTimeout(() => {
+    if (!play.active) show(current.screen);
+  }, 700));
+  // When installed as a Quest app that launches straight into VR, this enters VR automatically.
+  if (new URLSearchParams(location.search).get("autostart") === "1") {
+    try { sceneEl.enterVR(); } catch (e) {}
+  }
+}
+if (sceneEl.hasLoaded) startApp(); else sceneEl.addEventListener("loaded", startApp);
+
+/* Make the app open with no internet, and ask the browser to keep saved films safe. */
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
+</script>
+</body>
+</html>
