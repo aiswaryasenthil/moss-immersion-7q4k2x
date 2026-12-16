@@ -71,12 +71,12 @@ window.APP_CONFIG = {
     "A history of seizures"
   ],
   // Shown on the screen just before an experience starts
-  pauseHint: "While you are in the experience, tap anywhere to pause or finish.",
+  pauseHint: "To pause or finish: pinch or tap anywhere, or look down at the button on the floor.",
 
   safetyQuestion: "Does any of this apply to you?",
 
   // How long the Pause / Finish buttons stay on screen before hiding
-  controlsAutoHideSeconds: 8,
+  controlsAutoHideSeconds: 20,
 
   // When a person taps "Exit the app" this goodbye is shown
   goodbye: "Thank you for visiting. You may now take off the headset."

@@ -34,6 +34,8 @@
       <a-sphere id="fade" radius="0.4" segments-width="12" segments-height="8"
                 visible="false"
                 material="color: #000000; side: back; shader: flat; transparent: true; opacity: 0; depthTest: false; depthWrite: false"></a-sphere>
+      <!-- invisible gaze pointer: looking at the floor button for about 1.5 seconds "presses" it -->
+      <a-entity id="gazer" cursor="fuse: true; fuseTimeout: 1500" raycaster="objects: .dwell; far: 6"></a-entity>
     </a-entity>
     <!-- Quest controllers (and hand tracking) -->
     <a-entity laser-controls="hand: left"  raycaster="objects: .clickable; far: 100"></a-entity>
@@ -459,7 +461,7 @@ function exitApp() {
 }
 
 /* ---------- 4) PLAYING AN EXPERIENCE ---------- */
-let play = { active: false, paused: false, elapsed: 0, timer: null, video: null, audio: null, hideTimer: null, srcUrl: null };
+let play = { active: false, paused: false, sysPaused: false, elapsed: 0, timer: null, video: null, audio: null, hideTimer: null, srcUrl: null };
 
 /* ----- Stereoscopic (3D) support -----
    A stereo file holds two pictures in one: left eye + right eye.
@@ -591,10 +593,12 @@ async function startExperience(exp) {
     }, 500);
   }
   skyEl.setAttribute("visible", true);
+  showDwell();
   await fadeTo(0, 900);
 }
 
 function stopMedia() {
+  hideDwell();
   if (play.timer) { clearInterval(play.timer); play.timer = null; }
   if (play.video) { play.video.pause(); play.video.remove(); play.video = null; }
   if (play.audio) { play.audio.pause(); play.audio = null; }
@@ -642,12 +646,74 @@ function showControls() {
   }});
   addButton(p, "Finish", { x: 0.82, y: 0, w: 1.45, h: 0.62, secondary: true, wrap: 10, onClick: finishExperience });
   placeInFront(controlsEl, 1.6, -0.35);
-  play.hideTimer = setTimeout(hideControls, (CONFIG.controlsAutoHideSeconds || 8) * 1000);
+  play.hideTimer = setTimeout(hideControls, (CONFIG.controlsAutoHideSeconds || 20) * 1000);
 }
 
 skyEl.addEventListener("click", () => {
   if (!play.active || !pressAllowed()) return;
-  controlsEl.firstChild ? hideControls() : showControls();
+  showControls();      // always shows (and restarts the timer); extra taps never hide it again
+});
+
+/* ----- Floor button: look straight down at your feet for about 1.5 seconds to open Pause / Finish.
+   Works even if pinching is hard. It sits under the viewer, so it is found from any direction. ----- */
+let dwellEl = null;
+function showDwell() {
+  hideDwell();
+  const t = theme();
+  dwellEl = mk("a-entity", { class: "dwell" }, sceneEl);
+  addShape(dwellEl, "ring", 1.62, 0.72, 0.36, t.panelEdge, 1, 0, 0, 0);
+  addShape(dwellEl, "fill", 1.52, 0.62, 0.31, t.panel, 1, 0, 0, 0.004);
+  addText(dwellEl, "Look here to pause or exit", { y: 0, wrap: 14, width: 1.35, noScale: true, color: t.text });
+  const pos = new THREE.Vector3(); camEl.object3D.getWorldPosition(pos);
+  const q = new THREE.Quaternion(); camEl.object3D.getWorldQuaternion(q);
+  const d = new THREE.Vector3(0, 0, -1).applyQuaternion(q); d.y = 0;
+  if (d.lengthSq() < 0.0001) d.set(0, 0, -1); d.normalize();
+  dwellEl.object3D.position.set(pos.x, 0.03, pos.z);
+  dwellEl.object3D.rotation.order = "YXZ";
+  dwellEl.object3D.rotation.set(-Math.PI / 2, Math.atan2(-d.x, -d.z), 0);
+  dwellEl.addEventListener("click", () => { if (play.active) showControls(); });
+  dwellEl.addEventListener("mouseenter", () => dwellEl && dwellEl.object3D.scale.set(1.12, 1.12, 1.12));
+  dwellEl.addEventListener("mouseleave", () => dwellEl && dwellEl.object3D.scale.set(1, 1, 1));
+}
+function hideDwell() {
+  if (!dwellEl) return;
+  disposeShapes(dwellEl);
+  if (dwellEl.parentNode) dwellEl.parentNode.removeChild(dwellEl);
+  dwellEl = null;
+}
+
+/* ----- Leaving VR (Meta button -> quit) or taking the headset off: never keep playing in the background ----- */
+function pauseForSystem() {
+  if (!play.active || play.paused || play.sysPaused) return;
+  play.sysPaused = true;
+  if (play.video) play.video.pause();
+  if (play.audio) play.audio.pause();
+}
+function resumeFromSystem() {
+  if (!play.sysPaused) return;
+  play.sysPaused = false;
+  if (play.paused) return;
+  if (play.video) play.video.play().catch(() => {});
+  if (play.audio) play.audio.play().catch(() => {});
+}
+document.addEventListener("visibilitychange", () => { document.hidden ? pauseForSystem() : resumeFromSystem(); });
+window.addEventListener("pagehide", () => { try { stopMedia(); } catch (e) {} });
+sceneEl.addEventListener("enter-vr", () => {
+  try {
+    const session = sceneEl.renderer.xr.getSession();
+    if (session) session.addEventListener("visibilitychange", () => {
+      session.visibilityState === "visible" ? resumeFromSystem() : pauseForSystem();
+    });
+  } catch (e) {}
+});
+sceneEl.addEventListener("exit-vr", async () => {
+  if (!play.active) return;
+  play.active = false; play.sysPaused = false;
+  hideControls(); hideDwell(); stopMedia();
+  skyEl.classList.remove("clickable");
+  skyEl.setAttribute("visible", false);
+  fadeEl.setAttribute("visible", false);
+  show("select");
 });
 
 /* ---------- 5) START ---------- */

@@ -73,6 +73,11 @@ const mb = (n) => (n / 1048576).toFixed(n > 1e9 ? 0 : 1) + " MB";
 
 /* A small preview picture for the carousel, taken from the middle of the 360 view.
    It also proves the file can be opened by this browser. */
+function withTimeout(p, ms, what) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + " timed out")), ms))]);
+}
+
+/* A small preview picture for the carousel, taken from the middle of the 360 view. */
 async function makePreview(file, exp) {
   const url = URL.createObjectURL(file);
   try {
@@ -80,9 +85,14 @@ async function makePreview(file, exp) {
     if (exp.type === "video") {
       const v = document.createElement("video");
       v.muted = true; v.preload = "auto"; v.playsInline = true; v.src = url;
-      await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error("cannot-open")); });
-      v.currentTime = Math.min(3, (v.duration || 6) * 0.1);
-      await new Promise((res, rej) => { v.onseeked = res; v.onerror = () => rej(new Error("cannot-open")); });
+      await withTimeout(new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error("cannot-open")); }), 30000, "opening the film");
+      try {
+        v.currentTime = Math.min(5, (v.duration || 10) * 0.1);
+        await withTimeout(new Promise((res) => { v.onseeked = res; }), 10000, "seeking");
+      } catch (e) {
+        // some players will not seek; play a moment instead
+        await v.play(); await new Promise((r) => setTimeout(r, 800)); v.pause();
+      }
       src = v; W = v.videoWidth; H = v.videoHeight;
     } else {
       const img = new Image(); img.src = url; await img.decode();
@@ -92,8 +102,21 @@ async function makePreview(file, exp) {
     const cw = W * 0.3, ch = cw * 9 / 16;
     const c = document.createElement("canvas"); c.width = 640; c.height = 360;
     c.getContext("2d").drawImage(src, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, 640, 360);
-    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.85));
-    return { blob: blob, width: W, height: H };
+    return { blob: await new Promise((res) => c.toBlob(res, "image/jpeg", 0.85)), width: W, height: H };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/* A preview picture chosen by hand (a still from Táhila): cropped to 16:9 and shrunk. */
+async function pictureToPreview(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const W = img.naturalWidth, H = img.naturalHeight;
+    let cw = W, ch = W * 9 / 16;
+    if (ch > H) { ch = H; cw = H * 16 / 9; }
+    const c = document.createElement("canvas"); c.width = 640; c.height = 360;
+    c.getContext("2d").drawImage(img, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, 640, 360);
+    return await new Promise((res) => c.toBlob(res, "image/jpeg", 0.88));
   } finally { URL.revokeObjectURL(url); }
 }
 
@@ -113,6 +136,8 @@ async function render() {
       '<h2></h2>' +
       '<p class="status"></p>' +
       '<label class="btn primary"><span></span><input type="file" accept="video/*,image/*"></label>' +
+      '<label class="btn pic" hidden><span>Choose preview picture (optional)</span><input class="picin" type="file" accept="image/*"></label>' +
+      '<button class="remake" hidden>Make preview from the film</button>' +
       '<button class="remove" hidden>Remove from this headset</button>' +
       '<progress max="100" value="0" hidden></progress>';
     sec.querySelector("h2").textContent = exp.title;
@@ -120,7 +145,32 @@ async function render() {
     if (has) { st.textContent = "Ready on this headset (" + mb(f.size) + ")"; st.className = "status ok"; }
     else { st.textContent = "Not added yet"; st.className = "status warn"; }
     sec.querySelector("label span").textContent = has ? "Replace film file" : "Choose film file";
-    const input = sec.querySelector("input");
+    const input = sec.querySelector('input[type=file]');
+    const hasThumb = has && await FilmStore.has("thumb-" + exp.id + ".jpg");
+    const pic = sec.querySelector(".pic"), remake = sec.querySelector(".remake");
+    pic.hidden = !has; remake.hidden = !has || hasThumb;
+    if (has) {
+      const p2 = document.createElement("p");
+      p2.className = "status " + (hasThumb ? "ok" : "warn");
+      p2.textContent = hasThumb ? "Preview picture: ready" : "Preview picture: none yet (a plain card will show)";
+      st.after(p2);
+    }
+    sec.querySelector(".picin").addEventListener("change", async (ev) => {
+      const f = ev.target.files && ev.target.files[0]; if (!f) return;
+      try { await FilmStore.save("thumb-" + exp.id + ".jpg", await pictureToPreview(f)); msg("Preview picture saved.", "ok"); }
+      catch (e) { msg("Could not use that picture: " + (e && e.message ? e.message : e), "warn"); }
+      render();
+    });
+    remake.addEventListener("click", async () => {
+      msg("Making a preview from the film…", "warn");
+      try {
+        const file = await FilmStore.getFile(exp.file);
+        const p = await makePreview(file, exp);
+        await FilmStore.save("thumb-" + exp.id + ".jpg", p.blob);
+        msg("Preview picture saved.", "ok");
+      } catch (e) { msg("Could not make a preview from the film (" + (e && e.message ? e.message : e) + "). Choose a picture instead.", "warn"); }
+      render();
+    });
     const bar = sec.querySelector("progress");
     const rm = sec.querySelector(".remove");
     rm.hidden = !has;
