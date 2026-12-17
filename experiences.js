@@ -71,7 +71,7 @@ window.APP_CONFIG = {
     "A history of seizures"
   ],
   // Shown on the screen just before an experience starts
-  pauseHint: "To pause or finish: pinch or tap anywhere, or look down at the button on the floor.",
+  pauseHint: "To pause or finish: pinch or tap anywhere, or look straight down at your feet for a moment.",
 
   safetyQuestion: "Does any of this apply to you?",
 

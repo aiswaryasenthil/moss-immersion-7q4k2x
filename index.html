@@ -34,8 +34,6 @@
       <a-sphere id="fade" radius="0.4" segments-width="12" segments-height="8"
                 visible="false"
                 material="color: #000000; side: back; shader: flat; transparent: true; opacity: 0; depthTest: false; depthWrite: false"></a-sphere>
-      <!-- invisible gaze pointer: looking at the floor button for about 1.5 seconds "presses" it -->
-      <a-entity id="gazer" cursor="fuse: true; fuseTimeout: 1500" raycaster="objects: .dwell; far: 6"></a-entity>
     </a-entity>
     <!-- Quest controllers (and hand tracking) -->
     <a-entity laser-controls="hand: left"  raycaster="objects: .clickable; far: 100"></a-entity>
@@ -654,28 +652,49 @@ skyEl.addEventListener("click", () => {
   showControls();      // always shows (and restarts the timer); extra taps never hide it again
 });
 
-/* ----- Floor button: look straight down at your feet for about 1.5 seconds to open Pause / Finish.
-   Works even if pinching is hard. It sits under the viewer, so it is found from any direction. ----- */
-let dwellEl = null;
+/* ----- Look down to open Pause / Finish -----
+   If the head points steeply downward (toward your feet) for about 1.2 seconds, Pause / Finish opens.
+   This needs no pinching and no aiming at a small target. A floor sign shows where to look and grows
+   while the timer runs. To use it again, look back up first. ----- */
+let dwellEl = null, dwellTimer = null;
 function showDwell() {
   hideDwell();
   const t = theme();
-  dwellEl = mk("a-entity", { class: "dwell" }, sceneEl);
-  addShape(dwellEl, "ring", 1.62, 0.72, 0.36, t.panelEdge, 1, 0, 0, 0);
-  addShape(dwellEl, "fill", 1.52, 0.62, 0.31, t.panel, 1, 0, 0, 0.004);
-  addText(dwellEl, "Look here to pause or exit", { y: 0, wrap: 14, width: 1.35, noScale: true, color: t.text });
+  dwellEl = mk("a-entity", {}, sceneEl);
+  addShape(dwellEl, "ring", 2.3, 1.0, 0.5, t.panelEdge, 1, 0, 0, 0);
+  addShape(dwellEl, "fill", 2.18, 0.88, 0.44, t.panel, 1, 0, 0, 0.004);
+  addText(dwellEl, "Look down here to pause or exit", { y: 0, wrap: 16, width: 1.95, noScale: true, color: t.text });
   const pos = new THREE.Vector3(); camEl.object3D.getWorldPosition(pos);
-  const q = new THREE.Quaternion(); camEl.object3D.getWorldQuaternion(q);
-  const d = new THREE.Vector3(0, 0, -1).applyQuaternion(q); d.y = 0;
-  if (d.lengthSq() < 0.0001) d.set(0, 0, -1); d.normalize();
-  dwellEl.object3D.position.set(pos.x, 0.03, pos.z);
+  const q0 = new THREE.Quaternion(); camEl.object3D.getWorldQuaternion(q0);
+  const d0 = new THREE.Vector3(0, 0, -1).applyQuaternion(q0); d0.y = 0;
+  if (d0.lengthSq() < 0.0001) d0.set(0, 0, -1); d0.normalize();
+  // slightly in front of the feet so it is in view when you tilt your head down
+  dwellEl.object3D.position.set(pos.x + d0.x * 0.35, 0.03, pos.z + d0.z * 0.35);
   dwellEl.object3D.rotation.order = "YXZ";
-  dwellEl.object3D.rotation.set(-Math.PI / 2, Math.atan2(-d.x, -d.z), 0);
-  dwellEl.addEventListener("click", () => { if (play.active) showControls(); });
-  dwellEl.addEventListener("mouseenter", () => dwellEl && dwellEl.object3D.scale.set(1.12, 1.12, 1.12));
-  dwellEl.addEventListener("mouseleave", () => dwellEl && dwellEl.object3D.scale.set(1, 1, 1));
+  dwellEl.object3D.rotation.set(-Math.PI / 2, Math.atan2(-d0.x, -d0.z), 0);
+
+  let downSince = 0, armed = true;
+  dwellTimer = setInterval(() => {
+    if (!play.active || !dwellEl) return;
+    const q = new THREE.Quaternion(); camEl.object3D.getWorldQuaternion(q);
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+    const down = f.y < -0.8;                 // about 53 degrees or more below the horizon
+    const now = performance.now();
+    if (down && armed) {
+      if (!downSince) downSince = now;
+      const held = now - downSince;             // real elapsed time, so a slow frame rate can't stretch it
+      const k = 1 + 0.35 * Math.min(1, held / 1200);
+      dwellEl.object3D.scale.set(k, k, k);
+      if (held >= 1200) { downSince = 0; armed = false; dwellEl.object3D.scale.set(1, 1, 1); showControls(); }
+    } else {
+      downSince = 0;
+      dwellEl.object3D.scale.set(1, 1, 1);
+      if (!down) armed = true;
+    }
+  }, 100);
 }
 function hideDwell() {
+  if (dwellTimer) { clearInterval(dwellTimer); dwellTimer = null; }
   if (!dwellEl) return;
   disposeShapes(dwellEl);
   if (dwellEl.parentNode) dwellEl.parentNode.removeChild(dwellEl);
