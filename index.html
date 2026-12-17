@@ -222,6 +222,7 @@ function addButton(parent, label, o) {
   const base = primary ? t.button : t.secondary;
   const over = primary ? t.buttonHover : t.secondaryHover;
   const fill = addShape(btn, "fill", w, h, r, base, 1, 0, 0, 0.008);
+  fill.userData.gazeBtn = btn; fill.userData.ring = ring;
   // text on buttons grows with the text-size setting, but never more than 1.25x so it still fits
   addText(btn, label, {
     font: "bold", width: w * 0.9, wrap: o.wrap || 18, maxScale: 1.25,
@@ -273,6 +274,22 @@ function placeInFront(el, distance, dropY) {
   el.object3D.rotation.set(0, Math.atan2(-dir.x, -dir.z), 0);
 }
 
+// put an entity where the person is looking right now (tilted to face them, but never lower than about 55 degrees down)
+function placeInGaze(el, distance) {
+  const cam = camEl.object3D, pos = new THREE.Vector3(), q = new THREE.Quaternion();
+  cam.getWorldPosition(pos); cam.getWorldQuaternion(q);
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+  let hx = f.x, hz = f.z;
+  if (Math.hypot(hx, hz) < 0.2) {            // looking almost straight down: use the head's "up" direction as forward
+    const u = new THREE.Vector3(0, 1, 0).applyQuaternion(q); hx = u.x; hz = u.z;
+  }
+  const hl = Math.hypot(hx, hz) || 1; hx /= hl; hz /= hl;
+  const pitch = Math.max(Math.asin(Math.max(-1, Math.min(1, f.y))), -55 * Math.PI / 180);
+  const dir = new THREE.Vector3(hx * Math.cos(pitch), Math.sin(pitch), hz * Math.cos(pitch));
+  el.object3D.position.copy(pos).addScaledVector(dir, distance);
+  el.object3D.lookAt(pos);
+}
+
 function speak(text) {
   try {
     if (!("speechSynthesis" in window)) return;
@@ -316,6 +333,7 @@ async function refreshList() {
 }
 
 function clearUI() {
+  if (typeof gazeReset === "function") gazeReset();
   disposeShapes(uiEl);
   while (uiEl.firstChild) uiEl.removeChild(uiEl.firstChild);
 }
@@ -628,22 +646,28 @@ async function finishExperience() {
 
 /* Tap the scene to show Pause / Finish; tap again to hide */
 function hideControls() {
+  if (typeof gazeReset === "function") gazeReset();
+  if (typeof dwellEl !== "undefined" && dwellEl) dwellEl.object3D.visible = true;
   disposeShapes(controlsEl);
   while (controlsEl.firstChild) controlsEl.removeChild(controlsEl.firstChild);
   if (play.hideTimer) { clearTimeout(play.hideTimer); play.hideTimer = null; }
 }
 
-function showControls() {
+function showControls(fromLookDown) {
   hideControls();
-  const p = addPanel({ parent: controlsEl, w: 3.3, h: 1.0, noFooter: true });
-  addButton(p, play.paused ? "Resume" : "Pause", { x: -0.82, y: 0, w: 1.45, h: 0.62, wrap: 10, onClick: () => {
+  const p = addPanel({ parent: controlsEl, w: 3.3, h: 1.3, noFooter: true });
+  if (typeof dwellEl !== "undefined" && dwellEl) dwellEl.object3D.visible = false;   // hide the floor sign while the buttons are open
+  addText(p, "Pinch a button, or look at it for 2 seconds.", { y: 0.47, wrap: 60, width: 3.0, color: theme().muted, noScale: true });
+  addButton(p, play.paused ? "Resume" : "Pause", { x: -0.82, y: -0.12, w: 1.45, h: 0.66, wrap: 10, onClick: () => {
     play.paused = !play.paused;
     if (play.video) { play.paused ? play.video.pause() : play.video.play(); }
     if (play.audio) { play.paused ? play.audio.pause() : play.audio.play(); }
-    showControls();
+    showControls(fromLookDown);
   }});
-  addButton(p, "Finish", { x: 0.82, y: 0, w: 1.45, h: 0.62, secondary: true, wrap: 10, onClick: finishExperience });
-  placeInFront(controlsEl, 1.6, -0.35);
+  addButton(p, "Finish", { x: 0.82, y: -0.12, w: 1.45, h: 0.66, secondary: true, wrap: 10, onClick: finishExperience });
+  if (fromLookDown) { placeInGaze(controlsEl, 1.5); controlsEl.object3D.scale.set(0.55, 0.55, 0.55); }
+  else { controlsEl.object3D.scale.set(1, 1, 1); }
+  if (!fromLookDown) placeInFront(controlsEl, 1.6, -0.35);
   play.hideTimer = setTimeout(hideControls, (CONFIG.controlsAutoHideSeconds || 20) * 1000);
 }
 
@@ -661,15 +685,15 @@ function showDwell() {
   hideDwell();
   const t = theme();
   dwellEl = mk("a-entity", {}, sceneEl);
-  addShape(dwellEl, "ring", 2.3, 1.0, 0.5, t.panelEdge, 1, 0, 0, 0);
-  addShape(dwellEl, "fill", 2.18, 0.88, 0.44, t.panel, 1, 0, 0, 0.004);
-  addText(dwellEl, "Look down here to pause or exit", { y: 0, wrap: 16, width: 1.95, noScale: true, color: t.text });
+  addShape(dwellEl, "ring", 0.76, 0.34, 0.13, t.panelEdge, 1, 0, 0, 0);
+  addShape(dwellEl, "fill", 0.72, 0.30, 0.11, t.panel, 1, 0, 0, 0.004);
+  addText(dwellEl, "Look down here to pause or exit", { y: 0, wrap: 17, width: 0.65, noScale: true, color: t.text });
   const pos = new THREE.Vector3(); camEl.object3D.getWorldPosition(pos);
   const q0 = new THREE.Quaternion(); camEl.object3D.getWorldQuaternion(q0);
   const d0 = new THREE.Vector3(0, 0, -1).applyQuaternion(q0); d0.y = 0;
   if (d0.lengthSq() < 0.0001) d0.set(0, 0, -1); d0.normalize();
   // slightly in front of the feet so it is in view when you tilt your head down
-  dwellEl.object3D.position.set(pos.x + d0.x * 0.35, 0.03, pos.z + d0.z * 0.35);
+  dwellEl.object3D.position.set(pos.x + d0.x * 0.5, 0.03, pos.z + d0.z * 0.5);
   dwellEl.object3D.rotation.order = "YXZ";
   dwellEl.object3D.rotation.set(-Math.PI / 2, Math.atan2(-d0.x, -d0.z), 0);
 
@@ -683,9 +707,9 @@ function showDwell() {
     if (down && armed) {
       if (!downSince) downSince = now;
       const held = now - downSince;             // real elapsed time, so a slow frame rate can't stretch it
-      const k = 1 + 0.35 * Math.min(1, held / 1200);
+      const k = 1 + 0.15 * Math.min(1, held / 1200);
       dwellEl.object3D.scale.set(k, k, k);
-      if (held >= 1200) { downSince = 0; armed = false; dwellEl.object3D.scale.set(1, 1, 1); showControls(); }
+      if (held >= 1200) { downSince = 0; armed = false; dwellEl.object3D.scale.set(1, 1, 1); showControls(true); }
     } else {
       downSince = 0;
       dwellEl.object3D.scale.set(1, 1, 1);
@@ -700,6 +724,46 @@ function hideDwell() {
   if (dwellEl.parentNode) dwellEl.parentNode.removeChild(dwellEl);
   dwellEl = null;
 }
+
+
+/* ----- Look at a button for two seconds to press it (backup for when pinching will not register) -----
+   Works on the Pause / Finish panel and on the end screens. Works out where the head points itself,
+   so it does not depend on controllers or hand tracking. ----- */
+const GAZE_SECONDS = 2.0;
+const gazeRay = new THREE.Raycaster();
+let gazeTarget = null, gazeSince = 0;
+function gazeReset() {
+  if (gazeTarget) {
+    try { gazeTarget.userData.ring.visible = false; gazeTarget.userData.gazeBtn.object3D.scale.set(1, 1, 1); } catch (e) {}
+  }
+  gazeTarget = null; gazeSince = 0;
+}
+setInterval(() => {
+  if (!sceneEl.is("vr-mode")) return;
+  const roots = [controlsEl];
+  if (!play.active && (current.screen === "exit" || current.screen === "problem" || current.screen === "goodbye")) roots.push(uiEl);
+  const meshes = [];
+  roots.forEach(r => r.object3D.traverse(o => { if (o.userData && o.userData.gazeBtn) meshes.push(o); }));
+  if (!meshes.length) { gazeReset(); return; }
+  const pos = new THREE.Vector3(), q = new THREE.Quaternion();
+  camEl.object3D.getWorldPosition(pos); camEl.object3D.getWorldQuaternion(q);
+  gazeRay.set(pos, new THREE.Vector3(0, 0, -1).applyQuaternion(q));
+  const hit = gazeRay.intersectObjects(meshes, false)[0];
+  const now = performance.now();
+  if (!hit) { gazeReset(); return; }
+  if (hit.object !== gazeTarget) { gazeReset(); gazeTarget = hit.object; gazeSince = now; }
+  const held = now - gazeSince;
+  if (held < 0) return;                                    // short pause after a press
+  const frac = Math.min(1, held / (GAZE_SECONDS * 1000));
+  gazeTarget.userData.ring.visible = true;
+  const k = 1.04 + 0.1 * frac;
+  gazeTarget.userData.gazeBtn.object3D.scale.set(k, k, 1);
+  if (frac >= 1) {
+    const btn = gazeTarget.userData.gazeBtn;
+    gazeSince = now + 1500;                                // do not fire again right away
+    btn.emit("click", null, false);
+  }
+}, 100);
 
 /* ----- Leaving VR (Meta button -> quit) or taking the headset off: never keep playing in the background ----- */
 function pauseForSystem() {
@@ -728,7 +792,7 @@ sceneEl.addEventListener("enter-vr", () => {
 sceneEl.addEventListener("exit-vr", async () => {
   if (!play.active) return;
   play.active = false; play.sysPaused = false;
-  hideControls(); hideDwell(); stopMedia();
+  hideControls(); hideDwell(); stopMedia(); gazeReset();
   skyEl.classList.remove("clickable");
   skyEl.setAttribute("visible", false);
   fadeEl.setAttribute("visible", false);
